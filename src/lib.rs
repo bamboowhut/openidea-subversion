@@ -9,12 +9,11 @@ pub mod svn;
 mod tests;
 mod working;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use openidea_plugin::views::{Body, View, ViewEvent, Viewport, Views};
 use openidea_plugin::{
-    Context, Error, Event, EventKind, FileDecoration, FileKind, Invocation, Plugin, host,
-    register_plugin,
+    Context, Error, Event, EventKind, FileDecoration, Invocation, Plugin, host, register_plugin,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -310,15 +309,8 @@ impl Subversion {
             scope.map_or_else(|| s.root.clone(), |s| s.path.clone()),
         );
         changes.truncate(6_000);
-        let changed_parents: HashSet<_> = changes
-            .iter()
-            .filter_map(|change| change.path.rsplit_once('/').map(|(dir, _)| dir.to_owned()))
-            .collect();
-        for change in &mut changes {
-            change.directory = changed_parents.contains(&change.path)
-                || s.project
-                    .stat(&change.path)
-                    .is_ok_and(|stat| stat.kind == FileKind::Directory);
+        if let Some(scope) = scope {
+            s.mark_change_directories(&mut changes, &s.directory_changelists(scope)?);
         }
         Ok(json!({
             "project": s.root, "scope": scope.map(|s| &s.path), "info": scope.map(|s| &s.info),

@@ -41,6 +41,9 @@ let repoRoot = "";
 let output = "";
 let branchConfig = null;
 let menuAnchor;
+const changeDragType = "application/x-openidea-svn-change";
+let draggedChange;
+let changeDropTarget;
 
 function el(tag, text, cls) {
   const node = document.createElement(tag);
@@ -244,12 +247,72 @@ function openDiff(change) {
   send(badge(change) === "C" ? "conflict" : "diff", { path: change.path });
 }
 
+function canMoveToChangelist(change) {
+  return !["unversioned", "ignored", "external"].includes(change.item);
+}
+
+function moveToChangelist(change, name) {
+  const group = name?.trim() ?? "";
+  if ((group || name === null) && group === (change.group || "")) return;
+  openGroups.set("changeList:" + (group || "Changes"), true);
+  const paths = [change.path];
+  if (name === null) send("removeChangelist", { paths });
+  else send("changelist", { name, paths });
+}
+
+function changelistForm(change, create = false) {
+  form(create ? "New Changelist" : "Move to Another Changelist",
+    [field("name", "Name:", create ? "" : change.group, true)], data => moveToChangelist(change, data.name));
+}
+
+function highlightChangelistDrop(detail) {
+  changeDropTarget?.removeAttribute("data-drop-target");
+  changeDropTarget = detail;
+  detail?.setAttribute("data-drop-target", "");
+}
+
+function acceptChangelistDrop(detail, name) {
+  const accepts = event => draggedChange && event.dataTransfer?.types.includes(changeDragType)
+    && (draggedChange.group || "") !== (name || "");
+  detail.ondragover = event => {
+    if (!accepts(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    if (changeDropTarget !== detail) highlightChangelistDrop(detail);
+  };
+  detail.ondragleave = event => {
+    if (changeDropTarget === detail && !detail.contains(event.relatedTarget)) highlightChangelistDrop(null);
+  };
+  detail.ondrop = event => {
+    if (!accepts(event)) return;
+    event.preventDefault();
+    const change = draggedChange;
+    draggedChange = null;
+    highlightChangelistDrop(null);
+    moveToChangelist(change, name);
+  };
+}
+
 function row(change, name, commit) {
   const line = el("div", undefined, "row");
   line.tabIndex = 0;
   line.dataset.active = String(change.path === (commit ? commitPath : active));
   line.dataset.path = change.path;
   line.dataset.directory = String(Boolean(change.directory));
+  if (!commit && canMoveToChangelist(change)) {
+    line.draggable = true;
+    line.ondragstart = event => {
+      if (!event.dataTransfer) return;
+      closeMenus();
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData(changeDragType, change.path);
+      draggedChange = change;
+    };
+    line.ondragend = () => {
+      draggedChange = null;
+      highlightChangelistDrop(null);
+    };
+  }
   if (commit) {
     const check = el("input");
     check.type = "checkbox";
@@ -288,6 +351,9 @@ function row(change, name, commit) {
       event.preventDefault();
       const rect = line.getBoundingClientRect();
       changeMenu(rect.left + 8, rect.bottom, change);
+    } else if (!commit && event.altKey && event.shiftKey && event.code === "KeyM" && canMoveToChangelist(change)) {
+      event.preventDefault();
+      changelistForm(change);
     } else if (!commit && event.key === "F4" && !["deleted", "missing"].includes(change.item)) {
       event.preventDefault();
       send("openSource", { path: change.path });
@@ -352,6 +418,7 @@ function changeTree(container, changes, commit = false) {
   for (const [name, rows] of [...top].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))) {
     const detail = el("details");
     detail.dataset.group = name;
+    if (!commit && rank(name) < 2) acceptChangelistDrop(detail, name === "Changes" ? null : name);
     const summary = treeHeading(detail);
     const label = rank(name) === 1 ? name : t(name);
     if (commit) {
@@ -421,6 +488,8 @@ function changeTree(container, changes, commit = false) {
 }
 
 function redrawChanges() {
+  draggedChange = null;
+  highlightChangelistDrop(null);
   const list = by("changeList");
   const scroll = list.scrollTop;
   const horizontalScroll = list.scrollLeft;
@@ -1309,8 +1378,6 @@ function changeMenu(x, y, change) {
   const exists = !["deleted", "missing"].includes(change.item);
   const hasConflict = badge(change) === "C";
   const diff = () => openDiff(change);
-  const changelist = (title, value) => () => form(title,
-    [field("name", "Name:", value, true)], data => send("changelist", { ...data, paths }));
   const patch = mode => () => send("createPatch", { paths }, { patchAction: mode, patchPath: path });
   const urls = (title, label, submit, more = []) => () => form(title,
     [field("url", label, "", true), field("revision", "Revision:", "HEAD", true), ...more], submit);
@@ -1347,13 +1414,13 @@ function changeMenu(x, y, change) {
     [t("Unlock"), change.locked && run("unlock")],
     [t("Relocate…"), tracked && (() => { by("repoAction").value = "relocate"; by("runRepoAction").click(); })],
     [t("Browse Changes…"), tracked && run("history")],
-    ...(change.group ? [[t("Remove from Changelist"), run("removeChangelist")]] : [])
+    ...(change.group ? [[t("Remove from Changelist"), () => moveToChangelist(change, null)]] : [])
   ];
 
   menuAt(x, y, [
     [t("Commit File…"), canCommit(change) && action("commit")],
     [t("Revert…"), tracked && run("revert"), { icon: "revert", shortcut: "Ctrl+Alt+Z" }],
-    [t("Move to Another Changelist…"), tracked && !change.directory && changelist("Move to Another Changelist", change.group), { shortcut: "Alt+Shift+M" }],
+    [t("Move to Another Changelist…"), tracked && (() => changelistForm(change)), { shortcut: "Alt+Shift+M" }],
     [t("Show Diff Preview"), !change.directory && !hasConflict && (() => { if (by("localPane").hidden) by("previewToggle").click(); }), { icon: "preview" }],
     [t("Open Diff in Editor"), diff, { icon: "diff", shortcut: "Ctrl+D" }],
     [t("Jump to Source"), exists && !change.directory && run("openSource"), { icon: "edit", shortcut: "F4" }],
@@ -1369,7 +1436,7 @@ function changeMenu(x, y, change) {
       [t("Ignore"), null, { submenu: [[path.split("/").at(-1), action("ignore")]] }]
     ] : ignored ? [[t("Remove from Ignore"), run("unignore")]] : []),
     null,
-    ...(tracked && !change.directory ? [[t("New Changelist…"), changelist("New Changelist", ""), { icon: "add" }]] : []),
+    ...(tracked ? [[t("New Changelist…"), () => changelistForm(change, true), { icon: "add" }]] : []),
     [t("Create Patch from Local Changes…"), tracked && patch("save"), { icon: "patch" }],
     [t("Copy as Patch to Clipboard"), tracked && patch("copy")],
     [t("Shelve Changes…"), canShelve(change) && (() => openCommit(paths, "shelve")), { icon: "shelve" }],

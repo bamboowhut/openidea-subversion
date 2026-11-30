@@ -210,7 +210,7 @@ impl Session {
     }
 
     pub fn stream(&self, verb: &str, flags: &[String], targets: &[String]) -> Result<String> {
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(test)]
         if crate::tests::CAPTURE_SVN_STREAM.get() {
             return self.read(verb, flags, targets);
         }

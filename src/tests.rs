@@ -383,7 +383,6 @@ fn fixture() -> (tempfile::TempDir, String) {
 
 const CASE_COMMIT_NOTE: &str = "Commit the selected spelling";
 
-#[cfg(target_os = "linux")]
 thread_local! {
     // The pinned SDK mock dispatches registered processes only for captured runs.
     pub(crate) static CAPTURE_SVN_STREAM: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -890,6 +889,108 @@ fn branch_preview_and_reverse_merge_leave_expected_content() {
     ))
     .unwrap();
     assert_eq!(blame[0].line, 1);
+}
+
+#[test]
+fn changelist_moves_directory_changes_and_only_their_same_list_descendants() {
+    let (dir, _) = fixture();
+    let project = dir.path().join("a");
+    std::fs::create_dir(project.join("module/empty")).unwrap();
+    svn(&project, &["add", "--", "module/empty"]);
+    svn(
+        &project,
+        &["propset", "test:value", "changed", "--", "module"],
+    );
+    for path in [
+        "module/main@.txt",
+        "module/remote.txt",
+        "sibling/other.txt",
+        "module/untracked.txt",
+    ] {
+        write(&project.join(path), "changed\n");
+    }
+    svn(&project, &["changelist", "Keep", "--", "module/remote.txt"]);
+
+    let mock = MockHost::install().with_capabilities(&[
+        "process:svn",
+        "project.read",
+        "editor.read",
+        "storage",
+    ]);
+    let root = abs(&project);
+    mock.set_project_root(Some(&root));
+    mock.add_dir("module/empty");
+    for file in [
+        "module/main@.txt",
+        "module/remote.txt",
+        "sibling/other.txt",
+        "module/untracked.txt",
+    ] {
+        mock.add_file(file, "changed\n");
+    }
+    let cwd = project.clone();
+    mock.on_process("svn", move |args, _| {
+        let argv: Vec<_> = args.iter().map(String::as_str).collect();
+        let output = cli("svn", &cwd, &argv);
+        Ok(ProcessOutput {
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            status: output.status.code(),
+        })
+    });
+
+    let ctx = mock.invocation();
+    let mut plugin = Subversion::default();
+    let request = |op, path: &str, name| {
+        serde_json::from_value(json!({"op": op, "paths": [format!("{root}/{path}")], "name": name}))
+            .unwrap()
+    };
+    CAPTURE_SVN_STREAM.set(true);
+    plugin
+        .execute(&ctx, &request("changelist", "module", "Review"))
+        .unwrap();
+    let mut plugin = Subversion::default();
+    let group = |snapshot: &serde_json::Value, path| {
+        snapshot["snapshot"]["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|change| change["path"] == format!("{root}/{path}"))
+            .unwrap()["group"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let snapshot = plugin.execute(&ctx, &crate::Request::default()).unwrap();
+    for path in ["module", "module/empty", "module/main@.txt"] {
+        assert_eq!(group(&snapshot, path), "Review", "{path}");
+    }
+    assert_eq!(group(&snapshot, "module/remote.txt"), "Keep");
+    assert_eq!(group(&snapshot, "module/untracked.txt"), "");
+    assert_eq!(group(&snapshot, "sibling/other.txt"), "");
+
+    let native = svn::status(&svn(&project, &["status", "--xml"]), &root).unwrap();
+    assert_eq!(
+        native
+            .iter()
+            .filter(|change| change.group == "Review")
+            .map(|change| change.path.as_str())
+            .collect::<Vec<_>>(),
+        [format!("{root}/module/main@.txt")]
+    );
+
+    let snapshot = plugin
+        .execute(&ctx, &request("changelist", "module/empty", "Empty Only"))
+        .unwrap();
+    assert_eq!(group(&snapshot, "module/empty"), "Empty Only");
+    let snapshot = plugin
+        .execute(&ctx, &request("removeChangelist", "module", ""))
+        .unwrap();
+    assert_eq!(group(&snapshot, "module"), "");
+    assert_eq!(group(&snapshot, "module/main@.txt"), "");
+    assert_eq!(group(&snapshot, "module/empty"), "Empty Only");
+    assert_eq!(group(&snapshot, "module/remote.txt"), "Keep");
+    CAPTURE_SVN_STREAM.set(false);
 }
 
 #[test]

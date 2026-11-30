@@ -147,6 +147,7 @@
   "Save SVN Property": "保存 SVN 属性",
   "Save or close this unsaved file first: {0}": "请先保存或关闭未保存的文件：{0}",
   "Select 1 to 200 paths": "请选择 1 至 200 个路径",
+  "Select versioned local changes": "请选择已纳入版本控制的本地变更",
   "Select a change from history": "请选择历史改动",
   "Select a destination of the same type in the same repository": "请选择同一仓库内相同类型的目标",
   "Select a difference": "请选择差异",

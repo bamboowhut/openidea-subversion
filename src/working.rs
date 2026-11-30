@@ -1,7 +1,10 @@
 use crate::i18n::{tr, trf};
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashSet};
 
-use crate::backend::{MAX_TEXT, Pending, Scope, Session, fingerprint, result, strings};
+use crate::backend::{
+    MAX_TEXT, Pending, Scope, Session, fingerprint, result, storage_key, strings,
+};
 use crate::svn::{self, Change, Result};
 use openidea_plugin::{FileKind, host};
 
@@ -52,6 +55,10 @@ pub fn message(value: &str) -> Result<&str> {
 fn row<'a>(rows: &'a [Change], path: &str) -> Option<&'a Change> {
     rows.iter()
         .find(|row| svn::key(&row.path) == svn::key(path))
+}
+
+fn changelist_eligible(change: &Change) -> bool {
+    !matches!(change.item.as_str(), "unversioned" | "ignored" | "external")
 }
 
 pub fn commit_targets(rows: &[Change], paths: &[String]) -> Result<()> {
@@ -483,6 +490,39 @@ impl Session {
         Ok(json!({"output": out}))
     }
 
+    pub fn directory_changelists(&self, scope: &Scope) -> Result<BTreeMap<String, String>> {
+        let key = storage_key("directory-changelists", &scope.info.wc);
+        match result(host::storage::get(&key))? {
+            Some(data) => serde_json::from_str(&data).map_err(|error| error.to_string()),
+            None => Ok(BTreeMap::new()),
+        }
+    }
+
+    pub fn mark_change_directories(
+        &self,
+        changes: &mut [Change],
+        groups: &BTreeMap<String, String>,
+    ) {
+        let changed_parents: HashSet<_> = changes
+            .iter()
+            .filter_map(|change| change.path.rsplit_once('/').map(|(dir, _)| svn::key(dir)))
+            .collect();
+        for change in changes {
+            let key = svn::key(&change.path);
+            change.directory = changed_parents.contains(&key)
+                || self.project.stat(&change.path).map_or_else(
+                    |_| {
+                        groups.contains_key(&key)
+                            && matches!(change.item.as_str(), "deleted" | "missing")
+                    },
+                    |stat| stat.kind == FileKind::Directory,
+                );
+            if change.directory && changelist_eligible(change) {
+                change.group = groups.get(&key).cloned().unwrap_or_default();
+            }
+        }
+    }
+
     pub fn changelist(
         &self,
         scope: &Scope,
@@ -490,28 +530,86 @@ impl Session {
         name: &str,
         remove: bool,
     ) -> Result<Value> {
-        let paths = self.targets(scope, inputs, false)?;
+        let name = if remove { "" } else { name.trim() };
         let flags = if remove {
-            strings(&["--remove"])
+            strings(&["--remove", "--depth", "empty"])
         } else {
-            if name.trim().is_empty()
+            if name.is_empty()
                 || name.len() > 128
                 || name.starts_with('-')
                 || name.contains(['\0', '\r', '\n'])
             {
                 return Err(tr("Enter a valid changelist name").into());
             }
-            strings(&[name.trim()])
+            strings(&[name, "--depth", "empty"])
         };
-        let out = self.scoped_write(
-            scope,
-            "Changelist",
-            "changelist",
-            &flags,
-            &pegs(&paths),
-            &paths,
-            None,
-        )?;
+        let paths = self.targets(scope, inputs, true)?;
+        let mut groups = self.directory_changelists(scope)?;
+        let original_groups = groups.clone();
+        let mut changes = self.changes(scope)?;
+        changes.retain(|change| paths.iter().any(|path| svn::within(path, &change.path)));
+        self.mark_change_directories(&mut changes, &groups);
+        let is_directory = |change: &Change| {
+            change.directory
+                || (matches!(change.item.as_str(), "deleted" | "missing")
+                    && self.info(&change.path).is_ok_and(|info| info.kind == "dir"))
+        };
+        let selected = paths
+            .iter()
+            .map(|path| {
+                row(&changes, path)
+                    .filter(|change| changelist_eligible(change))
+                    .ok_or(tr("Select versioned local changes"))
+                    .map(|change| (change, is_directory(change)))
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut files = Vec::new();
+        let mut affected = Vec::new();
+        for change in &changes {
+            if !changelist_eligible(change)
+                || change.group == name
+                || !selected.iter().any(|(source, directory)| {
+                    source.path == change.path
+                        || *directory
+                            && source.group == change.group
+                            && svn::within(&source.path, &change.path)
+                })
+            {
+                continue;
+            }
+            affected.push(change.path.clone());
+            if is_directory(change) {
+                let key = svn::key(&change.path);
+                if remove {
+                    groups.remove(&key);
+                } else {
+                    groups.insert(key, name.into());
+                }
+            } else {
+                files.push(change.path.clone());
+            }
+        }
+        if !affected.is_empty() {
+            self.recheck(scope, &affected)?;
+        }
+        let out = if files.is_empty() {
+            String::new()
+        } else {
+            self.scoped_write(
+                scope,
+                "Changelist",
+                "changelist",
+                &flags,
+                &pegs(&files),
+                &files,
+                None,
+            )?
+        };
+        if groups != original_groups {
+            let data = serde_json::to_string(&groups).map_err(|error| error.to_string())?;
+            let key = storage_key("directory-changelists", &scope.info.wc);
+            result(host::storage::set(&key, &data))?;
+        }
         Ok(json!({"output": out}))
     }
 
