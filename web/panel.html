@@ -109,6 +109,7 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .tree-heading::-webkit-details-marker { display: none; }
 .tree-heading .meta { color: var(--muted); }
 .tree-heading:hover { background: var(--hover); }
+#changeList details[data-drop-target] > .tree-heading { background: var(--hover); outline: 1px solid var(--accent); outline-offset: -1px; }
 .tree-heading .disclosure { display: flex; flex: 0 0 16px; height: 16px; cursor: default; }
 .tree-heading .disclosure .svg-icon { pointer-events: none; }
 details:not([open]) > .tree-heading .expanded, details[open] > .tree-heading .collapsed { display: none; }
