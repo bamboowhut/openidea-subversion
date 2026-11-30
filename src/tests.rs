@@ -381,6 +381,93 @@ fn fixture() -> (tempfile::TempDir, String) {
     (root, base)
 }
 
+#[test]
+fn delete_removes_modified_and_unversioned_files_with_svn() {
+    let (dir, _) = fixture();
+    let project = dir.path().join("a");
+    let modified = "module/main@.txt";
+    let unversioned = "module/未跟踪 @.sql";
+    for file in [modified, unversioned] {
+        write(&project.join(file), "local content\n");
+    }
+
+    let mock = MockHost::install().with_capabilities(&[
+        "process:svn",
+        "project.read",
+        "editor.read",
+        "storage",
+    ]);
+    let root = abs(&project);
+    mock.set_project_root(Some(&root));
+    for file in [modified, unversioned] {
+        mock.add_file(file, "local content\n");
+    }
+    mock.add_dir("module");
+    let cwd = project.clone();
+    mock.on_process("svn", move |args, _| {
+        let argv: Vec<_> = args.iter().map(String::as_str).collect();
+        let output = cli("svn", &cwd, &argv);
+        Ok(ProcessOutput {
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            status: output.status.code(),
+        })
+    });
+    let ctx = mock.invocation();
+    let mut plugin = Subversion::default();
+    let request = |op, file| {
+        serde_json::from_value(json!({"op": op, "path": format!("{root}/{file}")})).unwrap()
+    };
+
+    CAPTURE_SVN_STREAM.set(true);
+    let canceled = plugin.execute(&ctx, &request("delete", unversioned));
+    assert_eq!(canceled.unwrap_err(), "Operation canceled");
+    assert!(project.join(unversioned).is_file());
+    assert!(
+        !mock
+            .process_runs()
+            .iter()
+            .any(|run| run.args[0] == "delete")
+    );
+
+    for file in [modified, unversioned] {
+        mock.answer_next_prompt(Some(&[]));
+        let result = plugin.execute(&ctx, &request("delete", file)).unwrap();
+        let changes = result["snapshot"]["changes"].as_array().unwrap();
+        assert!(changes.iter().any(|change| {
+            change["path"] == format!("{root}/{modified}") && change["item"] == "deleted"
+        }));
+        if file == unversioned {
+            assert!(
+                changes
+                    .iter()
+                    .all(|change| change["path"] != format!("{root}/{unversioned}"))
+            );
+        }
+        assert!(result["snapshot"]["pending"].is_null());
+        assert!(!project.join(file).exists());
+    }
+    assert!(project.join("module/remote.txt").is_file());
+
+    mock.answer_next_prompt(Some(&[]));
+    plugin.execute(&ctx, &request("revert", modified)).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(project.join(modified)).unwrap(),
+        "initial\n"
+    );
+
+    write(&project.join(modified), "local content\n");
+    mock.answer_next_prompt(Some(&[]));
+    assert!(
+        plugin
+            .execute(&ctx, &request("delete", "module"))
+            .unwrap_err()
+            .contains("E195006")
+    );
+    assert!(project.join(modified).is_file());
+    CAPTURE_SVN_STREAM.set(false);
+}
+
 const CASE_COMMIT_NOTE: &str = "Commit the selected spelling";
 
 thread_local! {
@@ -389,6 +476,11 @@ thread_local! {
 }
 
 fn panel_commit(state: serde_json::Value, target: &str) -> serde_json::Value {
+    panel_commit_message(json!({"state": state, "target": target}))
+}
+
+fn panel_commit_message(mut input: serde_json::Value) -> serde_json::Value {
+    input["note"] = json!(CASE_COMMIT_NOTE);
     let mut panel = Command::new("node")
         .args([concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -399,11 +491,7 @@ fn panel_commit(state: serde_json::Value, target: &str) -> serde_json::Value {
         .stderr(Stdio::piped())
         .spawn()
         .expect("The panel regression tests require Node.js");
-    serde_json::to_writer(
-        panel.stdin.take().unwrap(),
-        &json!({"state": state, "target": target, "note": CASE_COMMIT_NOTE}),
-    )
-    .unwrap();
+    serde_json::to_writer(panel.stdin.take().unwrap(), &input).unwrap();
     let output = panel.wait_with_output().unwrap();
     assert!(
         output.status.success(),
@@ -462,6 +550,90 @@ fn panel_commit_respects_changelists_directory_boundaries_and_windows_paths() {
         json!(["//Host/Share/Foo.txt"])
     );
     assert!(select("//Host/Share", &ambiguous, r"\\host\share\FOO.txt").is_null());
+}
+
+#[test]
+fn panel_commit_button_respects_selected_paths_across_changelists() {
+    let state = json!({"scope": "/work", "project": "/work", "changes": [
+        {"path": "/work/alpha.txt", "item": "modified"},
+        {"path": "/work/beta.txt", "item": "modified", "group": "Review"},
+        {"path": "/work/src", "item": "modified", "directory": true, "group": "Review"},
+        {"path": "/work/src/unselected.txt", "item": "modified", "group": "Review"},
+        {"path": "/work/hidden.txt", "item": "modified"},
+        {"path": "/work/conflicted.txt", "item": "conflicted"},
+        {"path": "/work/new.txt", "item": "unversioned"}
+    ]});
+    let visible = [
+        "/work/alpha.txt",
+        "/work/beta.txt",
+        "/work/src",
+        "/work/conflicted.txt",
+        "/work/new.txt",
+    ];
+    let mut selection = visible.to_vec();
+    selection.push("/work/hidden.txt");
+    let message = panel_commit_message(json!({
+        "state": state, "selection": selection, "visible": visible, "filterGroup": "Review"
+    }));
+    assert_eq!(
+        message["paths"],
+        json!([
+            "/work/alpha.txt",
+            "/work/beta.txt",
+            "/work/src",
+            "/work/new.txt"
+        ])
+    );
+    let single = panel_commit_message(json!({"state": state, "selection": ["/work/beta.txt"]}));
+    assert_eq!(single["paths"], json!(["/work/beta.txt"]));
+    assert!(panel_commit_message(json!({"state": state, "selection": []})).is_null());
+    assert!(
+        panel_commit_message(json!({"state": state, "selection": ["/work/conflicted.txt"]}))
+            .is_null()
+    );
+}
+
+#[test]
+fn panel_commit_context_menu_keeps_multi_selection_only_on_selected_rows() {
+    let state = json!({"scope": "/work", "project": "/work", "changes": [
+        {"path": "/work/alpha.txt", "item": "modified"},
+        {"path": "/work/beta.txt", "item": "modified", "group": "Review"},
+        {"path": "/work/conflicted.txt", "item": "conflicted"},
+        {"path": "/work/other.txt", "item": "modified", "group": "Review"}
+    ]});
+    let selection = ["/work/alpha.txt", "/work/beta.txt", "/work/conflicted.txt"];
+    for submenu in [false, true] {
+        let message = panel_commit_message(json!({
+            "state": state, "selection": selection, "contextTarget": "/work/conflicted.txt", "submenu": submenu
+        }));
+        assert_eq!(
+            message["paths"],
+            json!(["/work/alpha.txt", "/work/beta.txt"])
+        );
+    }
+    let other = panel_commit_message(json!({
+        "state": state, "selection": selection, "contextTarget": "/work/other.txt"
+    }));
+    assert_eq!(other["paths"], json!(["/work/other.txt"]));
+}
+
+#[test]
+fn panel_changelist_context_menu_commits_only_the_target_list() {
+    let state = json!({"scope": "/work", "project": "/work", "changes": [
+        {"path": "/work/src", "item": "normal", "props": "modified", "directory": true, "group": "Review"},
+        {"path": "/work/src/review.txt", "item": "modified", "group": "Review"},
+        {"path": "/work/src/default.txt", "item": "modified"},
+        {"path": "/work/src/conflict.txt", "item": "conflicted", "group": "Review"},
+        {"path": "/work/unversioned.txt", "item": "unversioned"}
+    ]});
+    for (group, paths) in [
+        ("Review", json!(["/work/src", "/work/src/review.txt"])),
+        ("Changes", json!(["/work/src/default.txt"])),
+        ("Empty", serde_json::Value::Null),
+    ] {
+        let message = panel_commit_message(json!({"state": state, "changelistTarget": group}));
+        assert_eq!(message["paths"], paths, "{group}");
+    }
 }
 
 #[test]
@@ -941,13 +1113,13 @@ fn changelist_moves_directory_changes_and_only_their_same_list_descendants() {
 
     let ctx = mock.invocation();
     let mut plugin = Subversion::default();
-    let request = |op, path: &str, name| {
-        serde_json::from_value(json!({"op": op, "paths": [format!("{root}/{path}")], "name": name}))
-            .unwrap()
+    let request = |op, paths: &[&str], name| {
+        let paths: Vec<_> = paths.iter().map(|path| format!("{root}/{path}")).collect();
+        serde_json::from_value(json!({"op": op, "paths": paths, "name": name})).unwrap()
     };
     CAPTURE_SVN_STREAM.set(true);
     plugin
-        .execute(&ctx, &request("changelist", "module", "Review"))
+        .execute(&ctx, &request("changelist", &["module"], "Review"))
         .unwrap();
     let mut plugin = Subversion::default();
     let group = |snapshot: &serde_json::Value, path| {
@@ -980,16 +1152,34 @@ fn changelist_moves_directory_changes_and_only_their_same_list_descendants() {
     );
 
     let snapshot = plugin
-        .execute(&ctx, &request("changelist", "module/empty", "Empty Only"))
+        .execute(
+            &ctx,
+            &request("changelist", &["module/empty"], "Empty Only"),
+        )
         .unwrap();
     assert_eq!(group(&snapshot, "module/empty"), "Empty Only");
     let snapshot = plugin
-        .execute(&ctx, &request("removeChangelist", "module", ""))
+        .execute(&ctx, &request("removeChangelist", &["module"], ""))
         .unwrap();
     assert_eq!(group(&snapshot, "module"), "");
     assert_eq!(group(&snapshot, "module/main@.txt"), "");
     assert_eq!(group(&snapshot, "module/empty"), "Empty Only");
     assert_eq!(group(&snapshot, "module/remote.txt"), "Keep");
+
+    let files = ["module/main@.txt", "module/remote.txt", "sibling/other.txt"];
+    let snapshot = plugin
+        .execute(&ctx, &request("changelist", &files, "Batch"))
+        .unwrap();
+    for path in files {
+        assert_eq!(group(&snapshot, path), "Batch", "{path}");
+    }
+    let snapshot = plugin
+        .execute(&ctx, &request("removeChangelist", &files, ""))
+        .unwrap();
+    for path in files {
+        assert_eq!(group(&snapshot, path), "", "{path}");
+    }
+    assert_eq!(group(&snapshot, "module/empty"), "Empty Only");
     CAPTURE_SVN_STREAM.set(false);
 }
 

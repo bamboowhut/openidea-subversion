@@ -385,22 +385,43 @@ impl Session {
 
     pub fn delete_or_revert(&self, scope: &Scope, paths: &[String], revert: bool) -> Result<Value> {
         let paths = self.targets(scope, paths, false)?;
+        let files_only = || {
+            paths.iter().all(|path| {
+                self.project
+                    .stat(path)
+                    .is_ok_and(|stat| stat.kind == FileKind::File)
+            })
+        };
+        // SVN's --force can recursively remove unversioned directories and nested working copies.
+        let force = !revert && files_only();
         let verb = if revert { "revert" } else { "delete" };
         let title = if revert {
             "Revert SVN Changes"
+        } else if force {
+            "Delete Local Files"
         } else {
             "Delete Versioned Targets"
         };
         self.dirty(&paths)?;
-        confirm(
-            tr(title),
-            &trf!(
+        let prompt = if force {
+            trf!(
+                "Delete the selected files from disk? Any local edits and unversioned files will be lost.\n\n{0}",
+                display(&paths)
+            )
+        } else {
+            trf!(
                 "Review the selected paths. If you selected a directory, its contents are included.\n\n{0}",
                 display(&paths)
-            ),
-        )?;
+            )
+        };
+        confirm(tr(title), &prompt)?;
+        if force && !files_only() {
+            return Err(tr("The selected files changed. Refresh and try again.").into());
+        }
         let flags = if revert {
             strings(&["--depth", "infinity"])
+        } else if force {
+            strings(&["--force"])
         } else {
             Vec::new()
         };

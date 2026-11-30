@@ -1,6 +1,6 @@
 id = "bamboowhut.subversion"
 name = "Subversion"
-version = "1.0.0"
+version = "1.0.1"
 description = "Browse Subversion (SVN) repositories and manage working copies, commits, history, branches and conflicts in OpenIDEA."
 authors = ["BambooWhut"]
 license = "Apache-2.0"

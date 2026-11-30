@@ -26,7 +26,7 @@ The tool window switches automatically, including open plugin forms. OpenIDEA lo
 
 ## Features
 
-- Review changes grouped by changelist or directory. Preview text diffs, open native diffs, commit selected changes, and add selected unversioned files during a commit.
+- Review changes grouped by changelist or directory. Drag files and directories between changelists, preview text diffs, and open native diffs. Commit selected changes across lists and add selected unversioned files during a commit.
 - Browse repositories, save bookmarks, check out a working copy, and manage branches, tags, merges, repository imports and relocation.
 - Browse repository history, inspect incoming revisions, compare files and revisions, and show BASE annotations in the editor.
 - Shelve or restore local changes, including SVN-recognized binary files, and import or export patches.
@@ -62,8 +62,8 @@ Copy `target/wasm32-wasip2/release/openidea_subversion.wasm` to `dist/plugin.was
 ```sh
 mkdir -p release
 openidea-plugin check .
-openidea-plugin pack . --out release/bamboowhut.subversion-1.0.0.oiplugin
-openidea-plugin check release/bamboowhut.subversion-1.0.0.oiplugin
+openidea-plugin pack . --out release/bamboowhut.subversion-1.0.1.oiplugin
+openidea-plugin check release/bamboowhut.subversion-1.0.1.oiplugin
 ```
 
 See the [manual testing guide](docs/manual-testing.md) for IDE workflows and [CONTRIBUTING.md](CONTRIBUTING.md) for development and releases.

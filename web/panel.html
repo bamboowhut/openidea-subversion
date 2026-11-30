@@ -46,7 +46,7 @@ nav [aria-selected=true] { border-bottom-color: var(--accent); font-weight: 600;
 .lists { min-width: 0; }
 .list { padding: 2px 6px 8px; min-height: 60px; max-height: 56vh; overflow: auto; }
 .row { display: flex; align-items: center; gap: 6px; padding: 3px 5px; min-height: 25px; border-radius: 3px; }
-.row:hover, .row[data-active=true] { background: var(--hover); }
+.row:hover { background: var(--hover); }
 .row[tabindex] { cursor: pointer; }
 .row > .grow { min-width: 0; overflow-wrap: anywhere; }
 .row .meta { color: var(--muted); white-space: nowrap; }
@@ -104,13 +104,17 @@ main { flex: 1; min-height: 0; overflow: auto; }
 .splitter { background: var(--border); cursor: col-resize; touch-action: none; border: 1px solid var(--bg); }
 .list { padding: 2px 6px; }
 .row { min-height: max(23px, 1.65em); padding: 2px 5px; }
-.row[data-active=true] { background: color-mix(in srgb, var(--accent) 30%, var(--bg)); }
+.row[data-active=true]:not([data-selected=false]), #changeList .row[data-selected=true] { background: color-mix(in srgb, var(--accent) 30%, var(--bg)); }
 .changes-tree .row > .grow { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-heading { display: flex; gap: 6px; padding: 2px 4px; min-height: 23px; align-items: center; border-radius: 4px; }
 .tree-heading::-webkit-details-marker { display: none; }
 .tree-heading .meta { color: var(--muted); }
 .tree-heading:hover { background: var(--hover); }
 #changeList details[data-drop-target] > .tree-heading { background: var(--hover); outline: 1px solid var(--accent); outline-offset: -1px; }
+#changeList .row[data-changelist-draggable] { user-select: none; }
+.changelist-dragging, .changelist-dragging * { cursor: grabbing !important; }
+.changelist-ghost { position: fixed; z-index: 9; pointer-events: none; display: flex; align-items: center; gap: 6px; max-width: min(280px, calc(100vw - 8px)); padding: 4px 8px; border: 1px solid var(--accent); border-radius: 4px; background: var(--surface); box-shadow: 0 2px 8px #0005; }
+.changelist-ghost > span:last-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-heading .disclosure { display: flex; flex: 0 0 16px; height: 16px; cursor: default; }
 .tree-heading .disclosure .svg-icon { pointer-events: none; }
 details:not([open]) > .tree-heading .expanded, details[open] > .tree-heading .collapsed { display: none; }
@@ -187,6 +191,18 @@ dialog footer .grow { flex-basis: auto; min-width: 0; }
 #fields input:not([type=checkbox]), #fields select, #fields textarea { min-width: 0; max-width: 100%; width: 100%; }
 #dialog[data-layout=update] { width: min(370px, 95%); }
 #dialog[data-layout=update] #fields > label:not(.checkbox) { grid-template-columns: minmax(4.5em, max-content) minmax(0, 1fr); align-items: center; }
+#dialog[data-layout=changelist] { width: min(360px, 95%); }
+.changelist-picker { display: grid; gap: 3px; }
+.changelist-control { display: flex; align-items: center; position: relative; }
+.changelist-control input { flex: 1; }
+.changelist-control:has(.changelist-new:not([hidden])) input { padding-inline-end: 3.8em; }
+.changelist-control:has(button) input { border-start-end-radius: 0; border-end-end-radius: 0; }
+.changelist-control button.icon { align-self: stretch; height: auto; border: 1px solid var(--border); border-inline-start: 0; border-start-start-radius: 0; border-end-start-radius: 0; }
+.changelist-new { position: absolute; inset-inline-end: 6px; border-radius: 3px; padding: 1px 4px; background: var(--hover); color: var(--fg); font-size: .85em; font-weight: 600; pointer-events: none; }
+.changelist-new:has(+ button) { inset-inline-end: 34px; }
+.changelist-options { max-height: 7em; overflow: auto; border: 1px solid var(--border); border-radius: 4px; background: var(--surface); }
+.changelist-options > [role=option] { padding: 3px 7px; overflow-wrap: anywhere; cursor: pointer; }
+.changelist-options > [role=option]:hover, .changelist-options > [aria-selected=true] { background: var(--hover); }
 #dialog[data-close-only=true] #dialogCancel { display: none; }
 .dialog-title { display: flex; gap: 8px; justify-content: space-between; align-items: center; padding: 6px 10px 6px 12px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .dialog-title .icon { flex: none; }

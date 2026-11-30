@@ -27,7 +27,7 @@
 ## 使用
 
 - 在 **Subversion › Local Changes** 中右键操作 SVN 变更。对当前工作范围内已打开的文件，可从 **查找操作** 运行 **Show History**、**Annotate** 等 Subversion 命令。
-- **Local Changes** 按变更列表显示当前范围的文件。单击预览差异，双击打开原生差异查看器。通过标签栏的菜单可切换到项目内的子目录、独立工作副本或目录 external。**Update Project** 支持指定版本、深度、切换 URL、强制更新和忽略 externals。
+- **Local Changes** 按变更列表显示当前范围的文件。可拖动变更文件或目录切换列表，也可跨列表多选后打开提交对话框。单击预览差异，双击打开原生差异查看器。通过标签栏的菜单可切换到项目内的子目录、独立工作副本或目录 external。**Update Project** 支持指定版本、深度、切换 URL、强制更新和忽略 externals。
 - **Commit Changes** 提交对话框内勾选的变更。勾选 **Unversioned Files** 中的文件或目录即可在一次操作中加入 SVN 并提交。选中的新目录包含其未忽略的后代。目录复制、删除或替换可能涉及版本化后代，移动需要同时选择源和目标。失败后可用 **检查上次操作结果** 核对已加入但尚未提交的文件及仓库记录。
 - **Repository** 显示当前范围的仓库日志，**Incoming** 显示实际待更新路径的提交。**Browse Subversion Repositories** 提供仓库目录浏览、书签、检出、导入、共享和分支操作。检出的目标是当前受信任项目内尚不存在的子目录。
 - **Shelf** 可以搁置和恢复新增、删除或修改的文件，包括 SVN 识别为二进制的文件。含二进制内容的补丁最多 12 MiB，纯文本补丁最多 512 KiB。搁置数据按本地范围和仓库地址隔离。搁置或恢复前会验证所选路径和实际补丁结果。
@@ -64,8 +64,8 @@ cargo build --locked --release --target wasm32-wasip2
 ```sh
 mkdir -p release
 openidea-plugin check .
-openidea-plugin pack . --out release/bamboowhut.subversion-1.0.0.oiplugin
-openidea-plugin check release/bamboowhut.subversion-1.0.0.oiplugin
+openidea-plugin pack . --out release/bamboowhut.subversion-1.0.1.oiplugin
+openidea-plugin check release/bamboowhut.subversion-1.0.1.oiplugin
 ```
 
 SDK 固定到 OpenIDEA v0.1.51 的提交 `30e72ffa574bec988ada3ce2818298d99dfe83ad`。人工验收步骤见 [验收清单](docs/manual-testing.zh-CN.md)，开发和发布流程见 [贡献指南](CONTRIBUTING.md)。

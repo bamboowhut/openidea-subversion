@@ -106,6 +106,7 @@ const PENDING_LABELS: &[&str] = &[
     "Clean Up SVN Administrative Locks",
     "Commit",
     "Create branch or tag",
+    "Delete Local Files",
     "Delete Versioned Targets",
     "Delete property",
     "Import",

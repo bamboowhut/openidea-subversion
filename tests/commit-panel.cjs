@@ -35,8 +35,30 @@ runInNewContext(script + `
   request = null;
   state = input.state;
   redrawCommit = updateCommit;
-  choose = () => {};
-  openAction("commit", [input.target]);
+  localNavigation = () => {};
+  queuePreview = () => {};
+  if (input.changelistTarget) {
+    menuAt = (left, top, actions) => {
+      const action = actions.find(item => item?.[0] === "Commit Changelist…")[1];
+      if (action) action();
+    };
+    changelistMenu(0, 0, input.changelistTarget);
+  } else if (input.selection) {
+    for (const path of input.selection) changeSelection.add(path);
+    visibleChangeRows = () => (input.visible ?? input.selection).map(path => ({ dataset: { path } }));
+    if (input.contextTarget) {
+      menuAt = (left, top, actions) => {
+        const entries = input.submenu ? actions.find(item => item?.[0] === "Subversion")[2].submenu : actions;
+        const action = entries.find(item => item?.[0] === "Commit File…")[1];
+        if (action) action();
+      };
+      changeMenu(0, 0, state.changes.find(change => change.path === input.contextTarget));
+    } else by("openCommit").onclick();
+  } else openAction("commit", [input.target]);
+  if (input.filterGroup !== undefined) {
+    by("commitGroup").value = input.filterGroup;
+    by("commitGroup").onchange();
+  }
   by("note").value = input.note;
   by("note").oninput();
   by("commit").onclick();

@@ -8,9 +8,11 @@ const labels = {
 };
 const writable = new Set(["added", "modified", "deleted", "replaced"]);
 const selected = new Set();
+const changeSelection = new Set();
 const openGroups = new Map();
 let state = { changes: [] };
 let active = "";
+let changeSelectionAnchor = "";
 let currentTab = "changes";
 let showIgnored = false;
 let flat = true;
@@ -19,6 +21,7 @@ let dialogFocus;
 const previewTimers = new Map();
 let commitPath = "";
 let changeDialogMode = "commit";
+let commitFromSelection = false;
 let commitUnified = false;
 const drafts = { commit: "", shelve: "" };
 const logs = Object.fromEntries(["repository", "incoming"].map(name => [name, { entries: [], next: null, root: "", loaded: false }]));
@@ -41,9 +44,7 @@ let repoRoot = "";
 let output = "";
 let branchConfig = null;
 let menuAnchor;
-const changeDragType = "application/x-openidea-svn-change";
-let draggedChange;
-let changeDropTarget;
+let changeDrag;
 
 function el(tag, text, cls) {
   const node = document.createElement(tag);
@@ -80,6 +81,7 @@ function treeHeading(branch, select) {
 
 function tab(name, requestData = true) {
   closeMenus();
+  if (name !== "changes") cancelChangeDrag();
   currentTab = name;
   document.querySelectorAll("main > section").forEach(section => { section.hidden = section.id !== name; });
   document.querySelectorAll("nav button[data-tab]").forEach(button => {
@@ -156,8 +158,10 @@ function updatePanelLanguage(msg) {
   if (by("commitDialog").open) {
     localizeCommitControls();
     updateCommit();
-    const group = by("commitGroup").querySelector('option[value="Changes"]');
-    if (group) group.textContent = t("Changes");
+    for (const [value, label] of [["Changes", "Changes"], ["", "All Changelists"]]) {
+      const option = by("commitGroup").querySelector(`option[value="${value}"]`);
+      if (option) option.textContent = t(label);
+    }
   }
   const group = by("unshelveGroups").querySelector('option[value="Changes"]');
   if (group) group.label = t("Changes");
@@ -224,11 +228,41 @@ function localNavigation() {
   return { visible, index };
 }
 
-function choose(path, commit = false) {
+function visibleChangeRows() {
+  return [...by("changeList").querySelectorAll(".row[data-path]")].filter(row => !row.closest("details:not([open])"));
+}
+
+function selectChangeRow(line, event) {
+  const path = line.dataset.path;
+  const toggle = event.ctrlKey || event.metaKey;
+  if (event.shiftKey && changeSelectionAnchor) {
+    const rows = visibleChangeRows();
+    const anchor = rows.findIndex(row => row.dataset.path === changeSelectionAnchor);
+    const end = rows.indexOf(line);
+    if (anchor >= 0 && end >= 0) {
+      if (!toggle) changeSelection.clear();
+      for (const row of rows.slice(Math.min(anchor, end), Math.max(anchor, end) + 1)) changeSelection.add(row.dataset.path);
+      choose(path, false, true);
+      return;
+    }
+  }
+  if (toggle) {
+    if (!changeSelection.delete(path)) changeSelection.add(path);
+    changeSelectionAnchor = path;
+    choose(path, false, true);
+  } else choose(path);
+}
+
+function choose(path, commit = false, keepChangeSelection = false) {
   if (commit) {
     commitPath = path;
     queuePreview(path, "commitPreview");
   } else {
+    if (!keepChangeSelection) {
+      changeSelection.clear();
+      if (path) changeSelection.add(path);
+      changeSelectionAnchor = path;
+    }
     active = path;
     by("shelveSelected").disabled = !state.changes.some(change => change.path === path && canShelve(change));
     const change = state.changes.find(change => change.path === path);
@@ -239,6 +273,7 @@ function choose(path, commit = false) {
   }
   by(commit ? "commitTree" : "changeList").querySelectorAll(".row[data-path]").forEach(row => {
     row.dataset.active = String(row.dataset.path === path);
+    if (!commit) row.dataset.selected = String(changeSelection.has(row.dataset.path));
   });
 }
 
@@ -251,66 +286,195 @@ function canMoveToChangelist(change) {
   return !["unversioned", "ignored", "external"].includes(change.item);
 }
 
-function moveToChangelist(change, name) {
+function moveToChangelist(changes, name) {
   const group = name?.trim() ?? "";
-  if ((group || name === null) && group === (change.group || "")) return;
+  const paths = changes.filter(change => (!group && name !== null) || group !== (change.group || ""))
+    .map(change => change.path);
+  if (!paths.length) return;
   openGroups.set("changeList:" + (group || "Changes"), true);
-  const paths = [change.path];
   if (name === null) send("removeChangelist", { paths });
   else send("changelist", { name, paths });
 }
 
-function changelistForm(change, create = false) {
-  form(create ? "New Changelist" : "Move to Another Changelist",
-    [field("name", "Name:", create ? "" : change.group, true)], data => moveToChangelist(change, data.name));
+function changelistForm(changes, create = false) {
+  if (create) {
+    form("New Changelist", [field("name", "Name:", "", true)], data => moveToChangelist(changes, data.name));
+    return;
+  }
+  const sourceGroup = changes[0].group || null;
+  const known = new Set(state.changes.map(item => item.group).filter(Boolean));
+  const choices = [...known].filter(name => name !== sourceGroup && name !== "Changes").sort((left, right) => left.localeCompare(right));
+  if (sourceGroup) choices.push(null);
+  let selectedDefault = choices[0] === null;
+  const destination = value => selectedDefault || value === "Changes" || value === t("Changes") && !known.has(value) ? null : value;
+  const input = form("Move to Another Changelist",
+    [field("name", "Name:", selectedDefault ? t("Changes") : choices[0], true)],
+    data => moveToChangelist(changes, destination(data.name.trim())), "OK", "changelist")?.name;
+  if (!input) return;
+  const label = input.parentElement;
+  input.id = label.htmlFor = "changelistName";
+  input.autocomplete = "off";
+  const picker = el("div", undefined, "changelist-picker");
+  const control = el("div", undefined, "changelist-control");
+  const newBadge = el("span", "New", "changelist-new");
+  newBadge.id = "changelistNew";
+  picker.append(control);
+  control.append(input, newBadge);
+  label.after(picker);
+  input.focus({ preventScroll: true });
+  input.select();
+
+  const update = () => {
+    const value = input.value.trim();
+    const name = destination(value);
+    newBadge.hidden = !value || name === null || known.has(name);
+    if (newBadge.hidden) input.removeAttribute("aria-describedby");
+    else input.setAttribute("aria-describedby", newBadge.id);
+    by("dialogOk").disabled = !value || name === sourceGroup;
+  };
+  localizeFormField = () => {
+    if (selectedDefault) input.value = t("Changes");
+    update();
+  };
+  input.oninput = () => { selectedDefault = false; update(); };
+  update();
+  if (!choices.length) return;
+
+  const toggle = el("button", undefined, "icon");
+  toggle.type = "button";
+  toggle.append(svnIcon("more"));
+  const options = el("div", undefined, "changelist-options");
+  options.id = "changelistOptions";
+  options.setAttribute("role", "listbox");
+  options.setAttribute("aria-labelledby", "dialogTitle");
+  input.setAttribute("role", "combobox");
+  toggle.setAttribute("aria-labelledby", "dialogTitle");
+  for (const node of [input, toggle]) node.setAttribute("aria-controls", options.id);
+  control.append(toggle);
+  picker.append(options);
+  const select = name => {
+    selectedDefault = name === null;
+    input.value = name ?? t("Changes");
+    show(false);
+    update();
+    input.focus({ preventScroll: true });
+  };
+  const items = choices.map((name, index) => {
+    const item = el("div", name ?? t("Changes"));
+    item.id = options.id + index;
+    item.setAttribute("role", "option");
+    if (name === null) formText.set(item, "Changes");
+    item.onpointerdown = event => event.preventDefault();
+    item.onclick = () => select(name);
+    options.append(item);
+    return item;
+  });
+  let highlighted = -1;
+  const highlight = index => {
+    highlighted = index;
+    items.forEach((item, position) => item.setAttribute("aria-selected", String(position === index)));
+    if (index < 0) input.removeAttribute("aria-activedescendant");
+    else {
+      input.setAttribute("aria-activedescendant", items[index].id);
+      items[index].scrollIntoView({ block: "nearest" });
+    }
+  };
+  function show(open) {
+    options.hidden = !open;
+    for (const node of [input, toggle]) node.setAttribute("aria-expanded", String(open));
+    highlight(open ? choices.indexOf(destination(input.value.trim())) : -1);
+  }
+  show(false);
+  input.oninput = () => { selectedDefault = false; show(false); update(); };
+  toggle.onclick = () => { input.focus({ preventScroll: true }); show(options.hidden); };
+  picker.onfocusout = event => { if (!picker.contains(event.relatedTarget)) show(false); };
+  picker.onkeydown = event => {
+    if (event.isComposing || event.ctrlKey) return;
+    if (event.target === input && ["ArrowDown", "ArrowUp"].includes(event.key)) {
+      event.preventDefault();
+      const wasHidden = options.hidden;
+      if (wasHidden) show(true);
+      if (!wasHidden || highlighted < 0) {
+        const offset = event.key === "ArrowDown" ? 1 : -1;
+        highlight(highlighted < 0 ? (offset > 0 ? 0 : items.length - 1) : (highlighted + offset + items.length) % items.length);
+      }
+    } else if (!options.hidden && event.key === "Escape") {
+      event.preventDefault();
+      show(false);
+    } else if (!options.hidden && event.target === input && event.key === "Enter" && highlighted >= 0) {
+      event.preventDefault();
+      select(choices[highlighted]);
+    }
+  };
 }
 
-function highlightChangelistDrop(detail) {
-  changeDropTarget?.removeAttribute("data-drop-target");
-  changeDropTarget = detail;
-  detail?.setAttribute("data-drop-target", "");
+function cancelChangeDrag() {
+  const drag = changeDrag;
+  if (!drag) return;
+  changeDrag = null;
+  drag.ghost?.remove();
+  drag.target?.removeAttribute("data-drop-target");
+  document.body.classList.remove("changelist-dragging");
+  const list = by("changeList");
+  if (list.hasPointerCapture(drag.id)) list.releasePointerCapture(drag.id);
 }
 
-function acceptChangelistDrop(detail, name) {
-  const accepts = event => draggedChange && event.dataTransfer?.types.includes(changeDragType)
-    && (draggedChange.group || "") !== (name || "");
-  detail.ondragover = event => {
-    if (!accepts(event)) return;
-    event.preventDefault();
-    event.dataTransfer.dropEffect = "move";
-    if (changeDropTarget !== detail) highlightChangelistDrop(detail);
-  };
-  detail.ondragleave = event => {
-    if (changeDropTarget === detail && !detail.contains(event.relatedTarget)) highlightChangelistDrop(null);
-  };
-  detail.ondrop = event => {
-    if (!accepts(event)) return;
-    event.preventDefault();
-    const change = draggedChange;
-    draggedChange = null;
-    highlightChangelistDrop(null);
-    moveToChangelist(change, name);
-  };
+function changelistDropAt(event, changes) {
+  const target = document.elementFromPoint(event.clientX, event.clientY)?.closest("#changeList details[data-changelist-target]");
+  return target && changes.some(change => target.dataset.changelistTarget !== (change.group || "")) ? target : null;
+}
+
+function updateChangeDrag(event) {
+  const drag = changeDrag;
+  if (!drag || event.pointerId !== drag.id) return;
+  if (!(event.buttons & 1)) { cancelChangeDrag(); return; }
+  if (!drag.ghost) {
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 5) return;
+    drag.changes = [drag.change];
+    if (changeSelection.size > 1 && changeSelection.has(drag.change.path)) {
+      const paths = new Set(visibleChangeRows().filter(row => changeSelection.has(row.dataset.path)).map(row => row.dataset.path));
+      drag.changes = state.changes.filter(change => paths.has(change.path) && canMoveToChangelist(change));
+    }
+    by("changeList").setPointerCapture(drag.id);
+    drag.ghost = el("div", undefined, "changelist-ghost");
+    drag.ghost.setAttribute("aria-hidden", "true");
+    drag.ghost.append(fileIcon(drag.change.path, drag.change.directory),
+      el("span", drag.changes.length > 1 ? drag.changes.length + t(" selected items") : drag.name));
+    document.body.append(drag.ghost);
+    document.body.classList.add("changelist-dragging");
+  }
+  event.preventDefault();
+  const target = changelistDropAt(event, drag.changes);
+  if (drag.target !== target) {
+    drag.target?.removeAttribute("data-drop-target");
+    drag.target = target;
+    target?.setAttribute("data-drop-target", "");
+  }
+  drag.ghost.style.left = Math.max(0, Math.min(event.clientX + 12, innerWidth - drag.ghost.offsetWidth - 4)) + "px";
+  drag.ghost.style.top = Math.max(0, Math.min(event.clientY + 12, innerHeight - drag.ghost.offsetHeight - 4)) + "px";
+}
+
+function dropChange(event) {
+  const drag = changeDrag;
+  if (!drag || event.pointerId !== drag.id || event.button !== 0) return;
+  const target = drag.ghost && changelistDropAt(event, drag.changes);
+  cancelChangeDrag();
+  if (target) moveToChangelist(drag.changes, target.dataset.changelistTarget || null);
 }
 
 function row(change, name, commit) {
   const line = el("div", undefined, "row");
   line.tabIndex = 0;
   line.dataset.active = String(change.path === (commit ? commitPath : active));
+  if (!commit) line.dataset.selected = String(changeSelection.has(change.path));
   line.dataset.path = change.path;
   line.dataset.directory = String(Boolean(change.directory));
   if (!commit && canMoveToChangelist(change)) {
-    line.draggable = true;
-    line.ondragstart = event => {
-      if (!event.dataTransfer) return;
-      closeMenus();
-      event.dataTransfer.effectAllowed = "move";
-      event.dataTransfer.setData(changeDragType, change.path);
-      draggedChange = change;
-    };
-    line.ondragend = () => {
-      draggedChange = null;
-      highlightChangelistDrop(null);
+    line.dataset.changelistDraggable = "";
+    line.onpointerdown = event => {
+      if (!event.isPrimary || event.button !== 0 || event.pointerType !== "mouse") return;
+      cancelChangeDrag();
+      changeDrag = { id: event.pointerId, x: event.clientX, y: event.clientY, change, name, target: null };
     };
   }
   if (commit) {
@@ -343,8 +507,10 @@ function row(change, name, commit) {
   line.title = path + "\n" + detail;
   line.append(fileIcon(change.path, change.directory || change.item === "external"), nameNode);
   if (flat && parent && !(commit && changeDialogMode === "shelve")) line.append(el("span", parent, "meta narrow"));
-  line.onclick = () => choose(change.path, commit);
-  line.ondblclick = () => openDiff(change);
+  line.onclick = event => commit ? choose(change.path, true) : selectChangeRow(line, event);
+  line.ondblclick = event => {
+    if (commit || !(event.ctrlKey || event.metaKey || event.shiftKey)) openDiff(change);
+  };
   line.onkeydown = event => {
     if (event.target !== line) return;
     if (!commit && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
@@ -353,7 +519,7 @@ function row(change, name, commit) {
       changeMenu(rect.left + 8, rect.bottom, change);
     } else if (!commit && event.altKey && event.shiftKey && event.code === "KeyM" && canMoveToChangelist(change)) {
       event.preventDefault();
-      changelistForm(change);
+      changelistForm([change]);
     } else if (!commit && event.key === "F4" && !["deleted", "missing"].includes(change.item)) {
       event.preventDefault();
       send("openSource", { path: change.path });
@@ -361,19 +527,19 @@ function row(change, name, commit) {
       event.preventDefault();
       openDiff(change);
     } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      const rows = [...line.closest(".list").querySelectorAll(".row[data-path]")].filter(row => row.offsetParent);
+      const rows = commit ? [...line.closest(".list").querySelectorAll(".row[data-path]")].filter(row => row.offsetParent) : visibleChangeRows();
       const next = rows[rows.indexOf(line) + (event.key === "ArrowDown" ? 1 : -1)];
       if (next) {
         event.preventDefault();
         next.focus();
-        choose(next.dataset.path, commit);
+        if (!commit && event.shiftKey) selectChangeRow(next, event);
+        else choose(next.dataset.path, commit);
       }
     }
   };
   if (!commit) line.oncontextmenu = event => {
     event.preventDefault();
     line.focus({ preventScroll: true });
-    choose(change.path);
     changeMenu(event.clientX, event.clientY, change);
   };
   return line;
@@ -418,8 +584,21 @@ function changeTree(container, changes, commit = false) {
   for (const [name, rows] of [...top].sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))) {
     const detail = el("details");
     detail.dataset.group = name;
-    if (!commit && rank(name) < 2) acceptChangelistDrop(detail, name === "Changes" ? null : name);
     const summary = treeHeading(detail);
+    if (!commit && rank(name) < 2) {
+      detail.dataset.changelistTarget = name === "Changes" ? "" : name;
+      summary.oncontextmenu = event => {
+        event.preventDefault();
+        summary.focus({ preventScroll: true });
+        changelistMenu(event.clientX, event.clientY, name);
+      };
+      summary.addEventListener("keydown", event => {
+        if (event.target !== summary || !(event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) return;
+        event.preventDefault();
+        const rect = summary.getBoundingClientRect();
+        changelistMenu(rect.left + 8, rect.bottom, name);
+      });
+    }
     const label = rank(name) === 1 ? name : t(name);
     if (commit) {
       detail.dataset.commitGroup = name;
@@ -488,8 +667,7 @@ function changeTree(container, changes, commit = false) {
 }
 
 function redrawChanges() {
-  draggedChange = null;
-  highlightChangelistDrop(null);
+  cancelChangeDrag();
   const list = by("changeList");
   const scroll = list.scrollTop;
   const horizontalScroll = list.scrollLeft;
@@ -503,14 +681,18 @@ function redrawChanges() {
   if (by("commitDialog").open) redrawCommit();
 }
 
+function commitGroupChanges() {
+  const group = by("commitGroup").value;
+  return state.changes.filter(change => (!group || change.item === "unversioned" || (change.group || "Changes") === group) &&
+    (changeDialogMode === "shelve" ? canShelve(change) : change.item !== "ignored"));
+}
+
 function redrawCommit() {
   const tree = by("commitTree");
   const scroll = tree.scrollTop;
   const focus = document.activeElement;
   const focusPath = tree.contains(focus) && (focus.dataset.commitPath || focus.dataset.path);
-  const group = by("commitGroup").value;
-  const changes = state.changes.filter(change => (change.item === "unversioned" || (change.group || "Changes") === group) &&
-    (changeDialogMode === "shelve" ? canShelve(change) : change.item !== "ignored"));
+  const changes = commitGroupChanges();
   if (changeDialogMode === "shelve") {
     selectionTree(by("commitTree"), changes, change => row(change, relative(change.path).split("/").at(-1), true), selected, updateCommit);
   } else changeTree(by("commitTree"), changes, true);
@@ -553,16 +735,25 @@ function commitTargetPaths(paths) {
   });
 }
 
-function selectCommitGroup(paths = []) {
-  selected.clear();
-  const group = by("commitGroup").value;
-  const matchesTarget = change => paths.some(path => change.path === path || change.path.startsWith(path + "/"));
-  const candidates = state.changes.filter(change => (changeDialogMode === "shelve" ? canShelve(change) : canCommit(change)) &&
-    (change.item === "unversioned"
-      ? matchesTarget(change)
-      : (change.group || "Changes") === group && (!paths.length || matchesTarget(change))));
-  for (const change of candidates.slice(0, 200)) selected.add(change.path);
+function selectCommitGroup(paths = [], keepSelection = false) {
+  const targets = new Set(paths);
+  const matchesTarget = change => targets.has(change.path) ||
+    !commitFromSelection && paths.some(path => change.path.startsWith(path + "/"));
+  const candidates = commitGroupChanges().filter(change => {
+    if (!(changeDialogMode === "shelve" ? canShelve(change) : canCommit(change))) return false;
+    if (keepSelection) return selected.has(change.path);
+    return (!commitFromSelection && change.item !== "unversioned" && !paths.length) || matchesTarget(change);
+  });
+  if (!keepSelection) {
+    selected.clear();
+    for (const change of candidates.slice(0, 200)) selected.add(change.path);
+  }
   redrawCommit();
+  if (commitFromSelection) {
+    for (const checkbox of by("commitTree").querySelectorAll("[data-commit-path]:checked")) {
+      for (let branch = checkbox.closest("details"); branch; branch = branch.parentElement.closest("details")) branch.open = true;
+    }
+  }
   const preview = candidates.find(change => change.path === active && !change.directory)
     || candidates.find(change => !change.directory) || candidates[0];
   choose(preview?.path || "", true);
@@ -601,9 +792,18 @@ function localizeCommitControls() {
   by("commitNoteLabel").textContent = shelve ? t("Shelf name") : t("Commit Message");
 }
 
-function openCommit(paths = [], mode = "commit") {
+function selectedChangePaths() {
+  return visibleChangeRows().map(row => row.dataset.path).filter(path => changeSelection.has(path));
+}
+
+function openSelectedCommit() {
+  openCommit(selectedChangePaths(), "commit", true);
+}
+
+function openCommit(paths = [], mode = "commit", fromSelection = false) {
   if (!state.scope || document.querySelector("dialog[open]")) return;
   changeDialogMode = mode;
+  commitFromSelection = fromSelection;
   const shelve = mode === "shelve";
   by("commitDialog").dataset.mode = mode;
   delete by("commitDialog").dataset.error;
@@ -618,15 +818,23 @@ function openCommit(paths = [], mode = "commit") {
   by("commitError").hidden = true;
   by("note").value = drafts[mode];
   const select = by("commitGroup");
-  const groups = new Set(["Changes", ...state.changes.map(change => change.group).filter(Boolean)]);
+  const groups = new Set([...(fromSelection ? [""] : []), "Changes", ...state.changes.map(change => change.group).filter(Boolean)]);
   select.replaceChildren(...[...groups].map(group => {
-    const option = el("option", group === "Changes" ? t("Changes") : group);
+    const option = el("option", !group ? t("All Changelists") : group === "Changes" ? t("Changes") : group);
     option.value = group;
     return option;
   }));
-  const targets = commitTargetPaths(paths);
-  const match = state.changes.find(change => change.path === targets[0]);
-  const group = match?.group || (!match && activeShelfGroups.get(state.scope)) || "Changes";
+  const targets = fromSelection ? paths : commitTargetPaths(paths);
+  let group;
+  if (fromSelection) {
+    const targetPaths = new Set(targets);
+    const targetGroups = new Set(state.changes.filter(change => targetPaths.has(change.path) && change.item !== "unversioned" && canCommit(change))
+      .map(change => change.group || "Changes"));
+    group = targetGroups.size > 1 ? "" : targetGroups.values().next().value || "Changes";
+  } else {
+    const match = state.changes.find(change => change.path === targets[0]);
+    group = match?.group || (!match && activeShelfGroups.get(state.scope)) || "Changes";
+  }
   select.value = groups.has(group) ? group : "Changes";
   if (!shelve && !drafts.commit) by("note").value = shelfComments.get(state.scope + ":" + select.value) || "";
   showPanelDialog("commitDialog");
@@ -660,7 +868,10 @@ function snapshot(next) {
     || state.changes.find(change => change.item !== "unversioned" && canCommit(change)))?.path : null;
   const valid = new Set(state.changes.filter(canCommit).map(x => x.path));
   for (const p of selected) if (!valid.has(p)) selected.delete(p);
-  if (active && !state.changes.some(change => change.path === active)) choose("");
+  const paths = new Set(state.changes.map(change => change.path));
+  for (const path of changeSelection) if (!paths.has(path)) changeSelection.delete(path);
+  if (!paths.has(changeSelectionAnchor)) changeSelectionAnchor = "";
+  if (active && !paths.has(active)) choose("", false, true);
   by("scope").textContent = state.scope?.replaceAll("/", "\\") || t("No Subversion working copies");
   by("wcUrl").textContent = state.info?.url || "";
   by("wcDepth").textContent = state.info?.depth || "";
@@ -1153,16 +1364,20 @@ function receive(raw) {
 }
 
 const formText = new Map();
+let localizeFormField;
 
 function localizeForm() {
   if (by("dialog").hasAttribute("open")) {
     for (const [node, source] of formText) node.textContent = t(source);
+    localizeFormField?.();
   }
 }
 
 function form(title, fields, submit, verb = "OK", layout = "") {
   if (document.querySelector("dialog[open]")) return;
   formText.clear();
+  localizeFormField = null;
+  by("dialogOk").disabled = false;
   formText.set(by("dialogOk"), verb);
   formText.set(by("dialogTitle"), title);
   by("dialog").dataset.layout = layout;
@@ -1367,11 +1582,29 @@ function openAction(action, paths = []) {
   }
 }
 
+function changelistMenu(x, y, name) {
+  const changes = state.changes.filter(change => canMoveToChangelist(change) && groupName(change) === name);
+  const commitPaths = changes.filter(canCommit).map(change => change.path);
+  const shelvePaths = changes.filter(canShelve).map(change => change.path);
+  menuAt(x, y, [
+    [t("Commit Changelist…"), commitPaths.length > 0 && (() => openCommit(commitPaths, "commit", true))],
+    [t("Shelve Changelist…"), shelvePaths.length > 0 && (() => openCommit(shelvePaths, "shelve", true)), { icon: "shelve" }],
+    [t("Move to Another Changelist…"), changes.length > 0 && changes.length <= 200 && (() => changelistForm(changes))],
+    null,
+    [t("Refresh"), () => send("refresh"), { icon: "refresh" }]
+  ]);
+}
+
 function changeMenu(x, y, change) {
   const path = change.path;
+  choose(path, false, changeSelection.has(path));
   const paths = [path];
   const run = op => () => send(op, { path, paths });
   const action = op => () => openAction(op, paths);
+  const selection = changeSelection.size > 1 ? new Set(selectedChangePaths()) : null;
+  const commitAction = selection
+    ? state.changes.some(item => selection.has(item.path) && canCommit(item)) && (() => openCommit([...selection], "commit", true))
+    : canCommit(change) && action("commit");
   const unversioned = change.item === "unversioned";
   const ignored = change.item === "ignored";
   const tracked = !unversioned && !ignored && change.item !== "external";
@@ -1385,7 +1618,7 @@ function changeMenu(x, y, change) {
   const subversion = [
     [t("Create External…"), tracked && change.directory && (() => send("properties", { path }, { createExternal: true }))],
     null,
-    [t("Commit File…"), canCommit(change) && action("commit")],
+    [t("Commit File…"), commitAction],
     [t("Update File…"), tracked && action("update-file")],
     [t("Integrate File…"), tracked && exists && urls("Integrate File", "Source file URL:", ({ mode, ...data }) =>
       send("merge", { ...data, path, preview: mode !== "apply" }), [
@@ -1414,13 +1647,13 @@ function changeMenu(x, y, change) {
     [t("Unlock"), change.locked && run("unlock")],
     [t("Relocate…"), tracked && (() => { by("repoAction").value = "relocate"; by("runRepoAction").click(); })],
     [t("Browse Changes…"), tracked && run("history")],
-    ...(change.group ? [[t("Remove from Changelist"), () => moveToChangelist(change, null)]] : [])
+    ...(change.group ? [[t("Remove from Changelist"), () => moveToChangelist([change], null)]] : [])
   ];
 
   menuAt(x, y, [
-    [t("Commit File…"), canCommit(change) && action("commit")],
+    [t("Commit File…"), commitAction],
     [t("Revert…"), tracked && run("revert"), { icon: "revert", shortcut: "Ctrl+Alt+Z" }],
-    [t("Move to Another Changelist…"), tracked && (() => changelistForm(change)), { shortcut: "Alt+Shift+M" }],
+    [t("Move to Another Changelist…"), tracked && (() => changelistForm([change])), { shortcut: "Alt+Shift+M" }],
     [t("Show Diff Preview"), !change.directory && !hasConflict && (() => { if (by("localPane").hidden) by("previewToggle").click(); }), { icon: "preview" }],
     [t("Open Diff in Editor"), diff, { icon: "diff", shortcut: "Ctrl+D" }],
     [t("Jump to Source"), exists && !change.directory && run("openSource"), { icon: "edit", shortcut: "F4" }],
@@ -1430,13 +1663,13 @@ function changeMenu(x, y, change) {
       [t("File Name"), () => copyText(path.split("/").at(-1))]
     ] }],
     null,
-    [t("Delete…"), tracked && exists && run("delete"), { shortcut: "Delete" }],
+    [t("Delete…"), exists && (tracked || unversioned && !change.directory) && run("delete"), { shortcut: "Delete" }],
     ...(unversioned ? [
       [t("Add to VCS"), run("add"), { shortcut: "Ctrl+Alt+A" }],
       [t("Ignore"), null, { submenu: [[path.split("/").at(-1), action("ignore")]] }]
     ] : ignored ? [[t("Remove from Ignore"), run("unignore")]] : []),
     null,
-    ...(tracked ? [[t("New Changelist…"), () => changelistForm(change, true), { icon: "add" }]] : []),
+    ...(tracked ? [[t("New Changelist…"), () => changelistForm([change], true), { icon: "add" }]] : []),
     [t("Create Patch from Local Changes…"), tracked && patch("save"), { icon: "patch" }],
     [t("Copy as Patch to Clipboard"), tracked && patch("copy")],
     [t("Shelve Changes…"), canShelve(change) && (() => openCommit(paths, "shelve")), { icon: "shelve" }],
@@ -1498,7 +1731,17 @@ for (const type of ["pointerdown", "mousedown", "mouseup", "auxclick"]) {
   }, true);
 }
 document.addEventListener("pointerdown", event => { if (!event.target.closest(".action-menu")) closeMenus(); });
+document.addEventListener("pointermove", updateChangeDrag);
+document.addEventListener("pointerup", dropChange);
+for (const type of ["pointercancel", "lostpointercapture"]) {
+  document.addEventListener(type, event => { if (changeDrag?.id === event.pointerId) cancelChangeDrag(); });
+}
 document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && changeDrag?.ghost) {
+    event.preventDefault();
+    cancelChangeDrag();
+    return;
+  }
   if (["BrowserBack", "BrowserForward"].includes(event.key) ||
     event.altKey && !event.ctrlKey && ["ArrowLeft", "ArrowRight"].includes(event.key)) {
     event.preventDefault();
@@ -1559,7 +1802,10 @@ document.addEventListener("keydown", event => {
     if (key === "k" || key === "t") {
       event.preventDefault();
       closeMenus();
-      if (key === "k") openCommit();
+      if (key === "k") {
+        if (currentTab === "changes") openSelectedCommit();
+        else openCommit();
+      }
       else showUpdate();
       return;
     }
@@ -1584,7 +1830,7 @@ by("closeDialog").onclick = by("dialogCancel").onclick = () => dismissDialog("di
 by("refresh").onclick = by("copiesRefresh").onclick = by("commitRefresh").onclick = () => send("refresh");
 by("recover").onclick = () => send("recover");
 by("filter").oninput = redrawChanges;
-by("openCommit").onclick = () => openCommit();
+by("openCommit").onclick = openSelectedCommit;
 by("update").onclick = () => showUpdate();
 by("copiesRefresh").onclick = () => send("refresh");
 by("cleanupCopy").onclick = () => send("cleanup", { paths: [] });
@@ -1653,7 +1899,7 @@ splitter.onkeydown = event => {
   const step = event.key === "ArrowRight" ? 20 : -20;
   resizeTree(splitter.getBoundingClientRect().left - treeLeft() + step);
 };
-by("commitGroup").onchange = () => selectCommitGroup();
+by("commitGroup").onchange = () => selectCommitGroup([], commitFromSelection);
 by("note").oninput = updateCommit;
 by("cancelCommit").onclick = by("closeCommit").onclick = () => dismissDialog("commitDialog");
 by("commit").onclick = () => {
@@ -1729,7 +1975,7 @@ document.addEventListener("visibilitychange", () => {
     scheduleRefresh();
   }
 });
-window.addEventListener("blur", () => closeMenus());
+window.addEventListener("blur", () => { closeMenus(); cancelChangeDrag(); });
 window.addEventListener("openidea:outside-pointerdown", () => closeMenus());
 window.addEventListener("focus", requestLanguage);
 window.openidea.onMessage(raw => {

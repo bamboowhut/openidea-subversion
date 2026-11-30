@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.0.1
+
+- Drag changed files, directories, or multiple selected changes between changelists. The move dialog lets you choose an existing list or create one. Drop onto **Changes** to clear the assignment.
+- Move a changed directory together with its versioned descendants in the same changelist. SVN stores file assignments, and the plugin stores directory assignments locally, including empty directories.
+- Preselect the rows selected in **Local Changes** when opening the commit dialog, including selections across changelists. Use a changelist's context menu to commit or shelve that list directly.
+- Keep the local changes tree and diff preview side by side in narrow tool windows. Resize the tree with the splitter and scroll horizontally to read long paths.
+- Allow deletion of modified versioned files and unversioned files from **Local Changes** after confirmation. Directory deletion uses SVN's usual checks.
+
 ## 1.0.0
 
 - Adapt the tool window and operation dialogs to compact layouts. Add keyboard navigation for tabs, keep dialog actions visible, and restore focus when closing a dialog.
