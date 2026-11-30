@@ -423,10 +423,12 @@ function changeTree(container, changes, commit = false) {
 function redrawChanges() {
   const list = by("changeList");
   const scroll = list.scrollTop;
+  const horizontalScroll = list.scrollLeft;
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.path : null;
   if (state.scope) changeTree(list, visibleChanges());
   else list.replaceChildren(el("p", t("No Subversion working copy"), "caption"));
   list.scrollTop = scroll;
+  list.scrollLeft = horizontalScroll;
   if (focused) [...list.querySelectorAll(".row[data-path]")].find(row => row.dataset.path === focused)?.focus({ preventScroll: true });
   localNavigation();
   if (by("commitDialog").open) redrawCommit();
@@ -1562,17 +1564,27 @@ by("sideBySideDiff").onclick = () => { if (diffOptions.unified) toggleDiffOption
 by("unifiedDiff").onclick = () => { if (!diffOptions.unified) toggleDiffOption("unified"); };
 by("diffSettings").onclick = event => buttonMenu(event.currentTarget, diffOptionActions());
 const splitter = by("changeSplitter");
+const changeWorkspace = by("changes");
+const treeLeft = () => by("changeList").getBoundingClientRect().left;
+let splitterOffset = 0;
 function resizeTree(position) {
-  const width = by("changes").clientWidth;
-  const size = Math.max(90, Math.min(width * .55, position));
-  by("changes").style.setProperty("--tree-width", size + "px");
+  const max = changeWorkspace.clientWidth * .55;
+  const size = Math.min(max, Math.max(90, position));
+  changeWorkspace.style.setProperty("--tree-width", size + "px");
 }
-splitter.onpointerdown = event => splitter.setPointerCapture(event.pointerId);
-splitter.onpointermove = event => { if (splitter.hasPointerCapture(event.pointerId)) resizeTree(event.clientX - 32); };
+splitter.onpointerdown = event => {
+  if (event.button !== 0) return;
+  splitterOffset = event.clientX - splitter.getBoundingClientRect().left;
+  splitter.setPointerCapture(event.pointerId);
+};
+splitter.onpointermove = event => {
+  if (splitter.hasPointerCapture(event.pointerId)) resizeTree(event.clientX - treeLeft() - splitterOffset);
+};
 splitter.onkeydown = event => {
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
   event.preventDefault();
-  resizeTree(splitter.offsetLeft - 32 + (event.key === "ArrowRight" ? 20 : -20));
+  const step = event.key === "ArrowRight" ? 20 : -20;
+  resizeTree(splitter.getBoundingClientRect().left - treeLeft() + step);
 };
 by("commitGroup").onchange = () => selectCommitGroup();
 by("note").oninput = updateCommit;
