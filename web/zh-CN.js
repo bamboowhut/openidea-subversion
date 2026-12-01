@@ -283,6 +283,7 @@ const chineseMessages = {
   "The patch exceeds the text limit": "补丁超过文本大小限制",
   "There are no differences": "差异为空",
   "There are no incoming changes": "没有待更新的变更",
+  "This comparison is too complex for the preview.": "差异过于复杂，无法在此预览。",
   "This path has no explicit SVN properties": "此路径没有显式 SVN 属性",
   "Today ": "今天 ",
   "Today": "今天",

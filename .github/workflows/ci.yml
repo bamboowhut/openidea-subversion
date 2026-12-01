@@ -25,6 +25,7 @@ jobs:
           cargo fmt --check
           cargo test --locked
           for script in web/*.js; do node --check "$script"; done
+          node --test tests/diff-preview.cjs
       - name: Install OpenIDEA plugin CLI
         run: |
           cli_asset="$RUNNER_TEMP/openidea-plugin-linux-x86_64.gz"

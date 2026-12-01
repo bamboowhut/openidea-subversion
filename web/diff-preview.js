@@ -1,5 +1,57 @@
 "use strict";
 
+function matchingLineRuns(a, b, start, end) {
+  // Lines absent from the other side cannot participate in an alignment.
+  const leftValues = new Set(a.slice(start, a.length - end));
+  const rightValues = new Set(b.slice(start, b.length - end));
+  const left = [], right = [];
+  for (let i = start; i < a.length - end; i++) {
+    if (rightValues.has(a[i])) left.push(i);
+  }
+  for (let j = start; j < b.length - end; j++) {
+    if (leftValues.has(b[j])) right.push(j);
+  }
+  if (!left.length || !right.length) return { left, right, runs: [] };
+
+  // Myers diff explores paths in order of edit distance and keeps only the
+  // furthest path on each diagonal. Bound work for heavily rewritten files.
+  let paths = [];
+  let remaining = 2_000_000;
+  for (let distance = 0; distance <= left.length + right.length; distance++) {
+    const next = [];
+    const first = Math.max(0, distance - right.length);
+    const last = Math.min(distance, left.length);
+    for (let removed = first; removed <= last; removed++) {
+      if (--remaining < 0) return null;
+      const diagonal = 2 * removed - distance;
+      const deletion = paths[removed - 1];
+      const insertion = paths[removed];
+      const deleteFrom = deletion && deletion.left < left.length ? deletion.left + 1 : -1;
+      const insertFrom = insertion && insertion.left - diagonal <= right.length ? insertion.left : -1;
+      let i = distance ? Math.max(deleteFrom, insertFrom) : 0;
+      if (i < 0) continue;
+      let j = i - diagonal;
+      const from = i;
+      while (i < left.length && j < right.length && a[left[i]] === b[right[j]]) {
+        if (--remaining < 0) return null;
+        i++;
+        j++;
+      }
+      const previous = deleteFrom > insertFrom ? deletion : insertion;
+      let run = previous?.run;
+      if (i > from) run = { left: from, right: from - diagonal, length: i - from, previous: run };
+      if (i === left.length && j === right.length) {
+        const runs = [];
+        for (; run; run = run.previous) runs.push(run);
+        return { left, right, runs: runs.reverse() };
+      }
+      next[removed] = { left: i, run };
+    }
+    paths = next;
+  }
+  return null;
+}
+
 function alignLines(left, right) {
   const a = left?.replaceAll("\r\n", "\n").split("\n") ?? [];
   const b = right?.replaceAll("\r\n", "\n").split("\n") ?? [];
@@ -7,8 +59,6 @@ function alignLines(left, right) {
   while (start < a.length && start < b.length && a[start] === b[start]) start++;
   let end = 0;
   while (end < a.length - start && end < b.length - start && a[a.length - 1 - end] === b[b.length - 1 - end]) end++;
-  const n = a.length - start - end;
-  const m = b.length - start - end;
   const pairs = [];
   const hunks = [];
   for (let i = 0; i < start; i++) pairs.push([i, i, false]);
@@ -16,33 +66,29 @@ function alignLines(left, right) {
     if (i === nextI && j === nextJ) return;
     const index = hunks.length;
     hunks.push({
-      row: pairs.length, leftStart: start + i, leftLength: nextI - i,
-      rightStart: start + j, rightLength: nextJ - j,
+      row: pairs.length, leftStart: i, leftLength: nextI - i,
+      rightStart: j, rightLength: nextJ - j,
     });
     for (let offset = 0; offset < Math.max(nextI - i, nextJ - j); offset++) {
-      pairs.push([i + offset < nextI ? start + i + offset : null, j + offset < nextJ ? start + j + offset : null, true, index]);
+      pairs.push([i + offset < nextI ? i + offset : null, j + offset < nextJ ? j + offset : null, true, index]);
     }
   };
-  if (n && m && n * m <= 300000) {
-    const width = m + 1;
-    const table = new Uint32Array((n + 1) * width);
-    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
-      table[i * width + j] = a[start + i] === b[start + j]
-        ? 1 + table[(i + 1) * width + j + 1]
-        : Math.max(table[(i + 1) * width + j], table[i * width + j + 1]);
-    }
-    let i = 0, j = 0, blockI = 0, blockJ = 0;
-    while (i < n && j < m) {
-      if (a[start + i] === b[start + j]) {
+  let blockI = start, blockJ = start;
+  if (start + end < a.length && start + end < b.length) {
+    const matches = matchingLineRuns(a, b, start, end);
+    if (!matches) return null;
+    for (const run of matches.runs) {
+      for (let offset = 0; offset < run.length; offset++) {
+        const i = matches.left[run.left + offset];
+        const j = matches.right[run.right + offset];
         changed(blockI, blockJ, i, j);
-        pairs.push([start + i, start + j, false]);
-        blockI = ++i;
-        blockJ = ++j;
-      } else if (table[(i + 1) * width + j] >= table[i * width + j + 1]) i++;
-      else j++;
+        pairs.push([i, j, false]);
+        blockI = i + 1;
+        blockJ = j + 1;
+      }
     }
-    changed(blockI, blockJ, n, m);
-  } else changed(0, 0, n, m);
+  }
+  changed(blockI, blockJ, a.length - end, b.length - end);
   for (let i = end; i > 0; i--) pairs.push([a.length - i, b.length - i, false]);
   return { a, b, pairs, hunks };
 }
@@ -51,8 +97,12 @@ const previewViews = new Map();
 const diffOptions = { fold: true, align: true, sync: true, unified: false, words: true };
 
 function renderPreview(pane, data) {
-  const view = { data, index: 0, expanded: new Set(), annotations: null };
-  if (!data.message) Object.assign(view, alignLines(data.left, data.right));
+  const view = { data, message: data.message, index: 0, expanded: new Set(), annotations: null };
+  if (!view.message) {
+    const alignment = alignLines(data.left, data.right);
+    if (alignment) Object.assign(view, alignment);
+    else view.message = t("This comparison is too complex for the preview.");
+  }
   previewViews.set(pane.id, view);
   drawPreview(pane.id, true);
 }
@@ -102,8 +152,8 @@ function drawPreview(id, navigate = false) {
   const oldScroll = [...pane.querySelectorAll(".file-lines")];
   const focused = oldScroll.indexOf(document.activeElement?.closest(".file-lines"));
   pane.replaceChildren();
-  if (data.message || data.left == null && data.right == null) {
-    pane.append(el("div", data.message || t("Nothing to show"), "empty"));
+  if (view.message || data.left == null && data.right == null) {
+    pane.append(el("div", view.message || t("Nothing to show"), "empty"));
     updateDiffToolbar();
     return;
   }
