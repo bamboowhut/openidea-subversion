@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+
+- Keep unchanged lines aligned in long SVN diffs when edits are far apart, so the preview shows separate changes.
+- Show a message when a comparison is too complex to preview safely.
+
 ## 1.0.1
 
 - Drag changed files, directories, or multiple selected changes between changelists. The move dialog lets you choose an existing list or create one. Drop onto **Changes** to clear the assignment.
