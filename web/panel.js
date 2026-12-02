@@ -503,10 +503,12 @@ function row(change, name, commit) {
   const detail = [t(labels[change.item] || change.item), change.group].filter(Boolean).join(" · ");
   const nameNode = el("span", name, "narrow name-" + (code === "?" ? "unversioned" : code));
   const path = relative(change.path);
-  const parent = path.slice(0, path.lastIndexOf("/"));
+  const separator = path.lastIndexOf("/");
   line.title = path + "\n" + detail;
   line.append(fileIcon(change.path, change.directory || change.item === "external"), nameNode);
-  if (flat && parent && !(commit && changeDialogMode === "shelve")) line.append(el("span", parent, "meta narrow"));
+  if (flat && separator > 0 && !(commit && changeDialogMode === "shelve")) {
+    line.append(el("span", path.slice(0, separator), "meta narrow"));
+  }
   line.onclick = event => commit ? choose(change.path, true) : selectChangeRow(line, event);
   line.ondblclick = event => {
     if (commit || !(event.ctrlKey || event.metaKey || event.shiftKey)) openDiff(change);

@@ -964,6 +964,63 @@ fn two_working_copies_report_text_property_and_tree_conflicts() {
 }
 
 #[test]
+fn repository_operations_preserve_at_signs_in_urls() {
+    let (dir, base) = fixture();
+    let project = dir.path();
+    let source = project.join("import source");
+    std::fs::create_dir(&source).unwrap();
+    write(&source.join("sample.txt"), "imported content\n");
+    let note = "Repository paths with an at sign";
+    let note_path = project.join("message.txt");
+    write(&note_path, note);
+    let note_path = abs(&note_path);
+
+    let mock = MockHost::install().with_capabilities(&[
+        "process:svn",
+        "project.read",
+        "editor.read",
+        "storage",
+    ]);
+    mock.set_project_root(Some(&abs(project)));
+    mock.add_dir("import source");
+    let cwd = project.to_path_buf();
+    mock.on_process("svn", move |args, _| {
+        let mut argv: Vec<_> = args.iter().map(String::as_str).collect();
+        if let Some(index) = argv.iter().position(|arg| *arg == "--file") {
+            // The mock stores the plugin's commit message in memory.
+            argv[index + 1] = &note_path;
+        }
+        let output = cli("svn", &cwd, &argv);
+        Ok(ProcessOutput {
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            status: output.status.code(),
+        })
+    });
+    let session = Session::new(mock.invocation().project().unwrap()).unwrap();
+
+    CAPTURE_SVN_STREAM.set(true);
+    mock.answer_next_prompt(Some(&[]));
+    session
+        .import(&abs(&source), &format!("{base}/import@name"), note)
+        .unwrap();
+    mock.answer_next_prompt(Some(&[]));
+    let branch = format!("{base}/branches/branch%40name");
+    let copied = session.copy_branch(None, &format!("{base}/trunk"), &branch, "HEAD", note);
+    CAPTURE_SVN_STREAM.set(false);
+
+    let repository = svn(project, &["list", &base]);
+    assert!(
+        copied.is_ok() && repository.lines().any(|entry| entry == "import@name/"),
+        "Branch result: {copied:?}\nRepository contents:\n{repository}"
+    );
+    let branches = svn(project, &["list", &format!("{base}/branches")]);
+    assert_eq!(branches.trim(), "branch@name/");
+    let history = session.log(&branch, None, None).unwrap();
+    assert_eq!(history["entries"][0]["message"], note);
+}
+
+#[test]
 fn branch_preview_and_reverse_merge_leave_expected_content() {
     let (dir, base) = fixture();
     let a = dir.path().join("a");

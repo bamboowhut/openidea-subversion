@@ -138,7 +138,8 @@ impl Session {
                         file,
                         "--force-log",
                     ]),
-                    &[source.clone(), svn::peg(&url)],
+                    // Import treats its destination URL literally.
+                    &[source.clone(), url.clone()],
                 )
             })
         })?;
@@ -296,7 +297,7 @@ impl Session {
                         "-r",
                         &source.revision.to_string(),
                     ]),
-                    &[svn::pegged(&from, source.revision), to.clone()],
+                    &[svn::pegged(&from, source.revision), svn::peg(&to)],
                 )
             })
         })?;

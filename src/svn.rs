@@ -516,7 +516,8 @@ pub fn url_path(base: &str, path: &str) -> Result<String> {
 }
 
 pub fn peg(path: &str) -> String {
-    if path.contains('@') {
+    // SVN decodes URL escapes before looking for a peg separator.
+    if path.contains('@') || (path.contains("://") && path.contains("%40")) {
         format!("{path}@")
     } else {
         path.into()
