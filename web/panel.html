@@ -337,6 +337,7 @@ dialog footer .grow { flex-basis: auto; min-width: 0; }
       <span id="differenceCount" aria-live="polite"></span>
       <button class="icon" id="sideBySideDiff" title="Side-by-side Viewer" aria-label="Side-by-side Viewer" data-icon="side-by-side" aria-pressed="true"></button>
       <button class="icon" id="unifiedDiff" title="Unified Viewer" aria-label="Unified Viewer" data-icon="unified" aria-pressed="false"></button>
+      <select id="encoding" aria-label="File text encoding" title="File text encoding"><option>UTF-8</option><option>GBK</option><option>GB18030</option><option>Big5</option><option>Shift_JIS</option><option>windows-1252</option></select>
       <button class="icon" id="diffSettings" title="Diff Settings" aria-label="Diff Settings" aria-haspopup="menu" data-icon="settings"></button>
     </div>
     <div id="localDiff" class="preview-output"><div class="empty">Nothing to show</div></div>
@@ -467,9 +468,6 @@ dialog footer .grow { flex-basis: auto; min-width: 0; }
   <div id="updatedPaths" class="list changes-tree"></div>
 </section>
 <section id="output" hidden>
-  <div class="toolbar"><label for="encoding">File text encoding</label>
-    <select id="encoding"><option>UTF-8</option><option>GB18030</option><option>Big5</option><option>Shift_JIS</option><option>windows-1252</option></select>
-  </div>
   <pre id="outputText"></pre>
 </section>
 </main>
