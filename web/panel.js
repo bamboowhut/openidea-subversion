@@ -118,14 +118,15 @@ function send(op, data = {}, meta = {}) {
     return;
   }
   const serial = ++seq;
-  request = { serial, op, data, ...meta };
+  const encoding = by("encoding").value;
+  request = { serial, op, data, encoding, ...meta };
   document.body.setAttribute("aria-busy", "true");
   if (!meta.quiet && !meta.previewTo) {
     status(t("Running SVN…"), false, true);
     by("status").dataset.running = "true";
   }
   const project = op === "refresh" ? "" : state.project || "";
-  window.openidea.postMessage(JSON.stringify({ op, seq: serial, panel, project, encoding: by("encoding").value, ...data }));
+  window.openidea.postMessage(JSON.stringify({ op, seq: serial, panel, project, encoding, ...data }));
 }
 
 function scheduleRefresh() {
@@ -1223,7 +1224,7 @@ function handleData(data, meta) {
     const dataForPreview = meta.previewTo === "commitPreview"
       ? { ...data.localPreview, unified: changeDialogMode === "shelve" ? shelveUnified : commitUnified, readOnly: true, editHash: undefined }
       : data.localPreview;
-    if (expected === meta.data.path) renderPreview(by(meta.previewTo), dataForPreview);
+    if (expected === meta.data.path && meta.encoding === by("encoding").value) renderPreview(by(meta.previewTo), dataForPreview);
   }
   if (data.previewEdited) {
     if (active === data.previewEdited && !by("localPane").hidden) queuePreview(active, "localDiff");
@@ -1330,7 +1331,7 @@ function receive(raw) {
     snapshot(msg.snapshot);
     if (meta?.previewTo) {
       const expected = meta.previewTo === "localDiff" ? active : commitPath;
-      if (expected === meta.data.path) renderPreview(by(meta.previewTo), { message: msg.error });
+      if (expected === meta.data.path && meta.encoding === by("encoding").value) renderPreview(by(meta.previewTo), { message: msg.error });
     } else {
       if (["commit", "shelve"].includes(meta?.op) && by("commitDialog").open) {
         by("commitError").textContent = msg.error;
@@ -1877,6 +1878,7 @@ by("diffFiles").onclick = event => {
 by("foldDiff").onclick = () => toggleDiffOption("fold");
 by("sideBySideDiff").onclick = () => { if (diffOptions.unified) toggleDiffOption("unified"); };
 by("unifiedDiff").onclick = () => { if (!diffOptions.unified) toggleDiffOption("unified"); };
+by("encoding").onchange = () => queuePreview(active, "localDiff");
 by("diffSettings").onclick = event => buttonMenu(event.currentTarget, diffOptionActions());
 const splitter = by("changeSplitter");
 const changeWorkspace = by("changes");

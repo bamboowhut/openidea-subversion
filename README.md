@@ -27,6 +27,7 @@ The tool window switches automatically, including open plugin forms. OpenIDEA lo
 ## Features
 
 - Review changes grouped by changelist or directory. Drag files and directories between changelists, preview text diffs, and open native diffs. Commit selected changes across lists and add selected unversioned files during a commit.
+  Use **File text encoding** in the Local Changes preview toolbar to select **GBK** or **GB18030** for legacy text. The preview reloads immediately, and native SVN diffs use the same fallback. Files with a byte order mark or valid UTF-8 still use their detected encoding.
 - Browse repositories, save bookmarks, check out a working copy, and manage branches, tags, merges, repository imports and relocation.
 - Browse repository history, inspect incoming revisions, compare files and revisions, and show BASE annotations in the editor.
 - Shelve or restore local changes, including SVN-recognized binary files, and import or export patches.
