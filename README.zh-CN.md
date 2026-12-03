@@ -65,8 +65,8 @@ cargo build --locked --release --target wasm32-wasip2
 ```sh
 mkdir -p release
 openidea-plugin check .
-openidea-plugin pack . --out release/bamboowhut.subversion-1.0.2.oiplugin
-openidea-plugin check release/bamboowhut.subversion-1.0.2.oiplugin
+openidea-plugin pack . --out release/bamboowhut.subversion-1.0.3.oiplugin
+openidea-plugin check release/bamboowhut.subversion-1.0.3.oiplugin
 ```
 
 SDK 固定到 OpenIDEA v0.1.51 的提交 `30e72ffa574bec988ada3ce2818298d99dfe83ad`。人工验收步骤见 [验收清单](docs/manual-testing.zh-CN.md)，开发和发布流程见 [贡献指南](CONTRIBUTING.md)。

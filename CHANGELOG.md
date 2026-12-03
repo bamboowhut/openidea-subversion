@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3
+
+- Select GBK or GB18030 directly in the **Local Changes** diff toolbar. Changing the encoding reloads the current preview and also applies to diffs opened in the editor.
+- Fix SVN repository imports and branch or tag copies for paths containing `@`, including URL-encoded `%40`.
+- Show parent paths in flattened change lists and keep dialog fields usable in compact layouts.
+
 ## 1.0.2
 
 - Keep unchanged lines aligned in long SVN diffs when edits are far apart, so the preview shows separate changes.
